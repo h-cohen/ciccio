@@ -1,0 +1,27 @@
+[project]
+name = "ciccio"
+version = "1.0.0"
+description = "Training-free, exemplar-free random-kernel features for task-incremental time-series classification"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "aeon==1.6.0",
+    "numpy==2.4.6",
+    "pytest==9.2.0",
+    "scikit-learn==1.9.1",
+    "scipy==1.17.1",
+    "torch==2.15.0",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv]
+# aeon 1.6 caps numba<0.64, whose numba.np.arraymath still references the
+# numpy 2.0 removal ``np.trapz``; aeon's numba kernels work with a newer numba,
+# so the cap is overridden rather than downgrading numpy.
+override-dependencies = ["numba>=0.68.1"]
