@@ -11,7 +11,7 @@ N_FIT, IN_DIM, M, SEED = 12, 6, 20, 7
 
 
 def _toy(n_tasks=N_TASKS, per_task=PER_TASK, n_fit=N_FIT, in_dim=IN_DIM,
-         seed=SEED):
+         seed=SEED, scale=1.0):
     rng = np.random.default_rng(seed)
     n_classes = n_tasks * per_task
     centers = rng.standard_normal((n_classes, in_dim)) * 1.5
@@ -19,7 +19,8 @@ def _toy(n_tasks=N_TASKS, per_task=PER_TASK, n_fit=N_FIT, in_dim=IN_DIM,
     for c in range(n_classes):
         Z.append(centers[c] + rng.standard_normal((n_fit, in_dim)))
         y.append(np.full(n_fit, c))
-    return (np.vstack(Z).astype(np.float32), np.concatenate(y), n_classes)
+    return (np.vstack(Z).astype(np.float32) * np.float32(scale),
+            np.concatenate(y), n_classes)
 
 
 def _task_rows(t, n_fit=N_FIT, per_task=PER_TASK):
@@ -100,7 +101,7 @@ def test_packed_layout_roundtrip():
 
 
 def test_no_past_task_rows_are_retained():
-    """No retained array has a row axis, and add_task frees the lifted rows."""
+    """No retained array has a row axis; no lift matrix is retained either."""
     Z, y, n_classes = _toy()
     solver = branch_r.PrimalLiftRidge(IN_DIM, n_classes, M, SEED)
     assert not hasattr(solver, "phi")
@@ -118,8 +119,8 @@ def test_no_past_task_rows_are_retained():
                 shape = tuple(value.shape)
             if shape is not None:
                 assert int(shape[0]) != seen, (name, shape)
-    # the only arrays with a row axis are the data-free projection and (d, K)
-    assert tuple(solver.R.shape) == (IN_DIM, M)
+    # no lift matrix is retained either, and (d, K) is the only row axis left
+    assert not hasattr(solver, "R")
     assert solver.C.shape == (M + 1, n_classes)
 
 
@@ -133,6 +134,105 @@ def test_gcv_tie_picks_the_smallest_lambda():
     solver.add_task(Z, y, 2)
     lam, _W, diag = solver.solve()
     assert diag["lambda_idx"] == 0 and lam == grid[0]
+
+
+def test_lambda_guard_band_and_masked_selection():
+    """The band is [0.8, 1.25] of n/d; in it RSS/||Y||_F^2 < 1e-5 is
+    inadmissible; the masked argmin keeps the smallest-lambda tie rule."""
+    rss = np.array([1e-9, 1e-6, 1e-5, 1e-3])
+    # the band boundaries are inside, one step out of them is not
+    assert branch_r.lambda_guard_mask(4, 5, rss, 4.0) is not None      # 0.80
+    assert branch_r.lambda_guard_mask(5, 4, rss, 5.0) is not None      # 1.25
+    assert branch_r.lambda_guard_mask(4, 6, rss, 4.0) is None         # 0.67
+    assert branch_r.lambda_guard_mask(7, 4, rss, 7.0) is None         # 1.75
+    np.testing.assert_array_equal(branch_r.lambda_guard_mask(4, 5, rss, 1.0),
+                                  [False, False, True, True])
+    # masked argmin: the edge minimum is inadmissible, an admissible tie
+    # selects the smaller lambda, an empty mask is the unguarded argmin
+    gcv = np.array([0.05, 0.10, 0.10, 0.30])
+    assert branch_r.select_lambda_index(gcv) == 0
+    mask = np.array([False, True, True, True])
+    assert branch_r.select_lambda_index(gcv, admissible=mask) == 1
+    assert branch_r.select_lambda_index(
+        gcv, admissible=np.zeros(gcv.size, dtype=bool)) == 0
+
+
+def _unguarded_curves(solver):
+    """The exact GCV curves recomputed from the solver's retained state."""
+    n = int(solver.n_samples)
+    G = solver.dense_gram(np.float64)
+    S, U = branch_r.eigh_primal(G)
+    S = np.clip(S, 0.0, None)
+    B = U.T @ np.ascontiguousarray(solver.C[:, :solver.n_seen])
+    return branch_r.gcv_curves_primal(S, B, n, branch_r.GCV_GRID), n
+
+
+def test_lambda_guard_moves_an_edge_minimum_to_the_interior():
+    """In band, an interpolating fit whose unguarded GCV minimum sits on the
+    round-off edge of the grid (residual ~2e-7 of ``||Y||_F^2``) is guarded:
+    the edge points are ruled inadmissible and the choice moves inside."""
+    Z, y, _nc = _toy(n_tasks=1, per_task=2, n_fit=10, scale=10.0)
+    solver = branch_r.PrimalLiftRidge(IN_DIM, 2, M, SEED)      # d = M + 1 = 21
+    solver.add_task(Z, y, 2)
+    curves, n = _unguarded_curves(solver)
+    assert 0.8 <= n / solver.d <= 1.25                        # n = 20, d = 21
+    unguarded = branch_r.select_lambda_index(curves["gcv"])
+    assert unguarded == 0                                     # the grid edge
+    assert curves["rss"][unguarded] / float(n) < branch_r.GUARD_RSS_REL
+
+    lam, _W, diag = solver.solve()
+    idx = int(diag["lambda_idx"])
+    assert diag["lambda_guard"] is True
+    assert diag["guard_inadmissible"] == 4
+    assert idx > unguarded                                   # moved inside
+    assert curves["rss"][idx] / float(n) >= branch_r.GUARD_RSS_REL
+    assert lam == float(branch_r.GCV_GRID[idx])
+
+
+def test_lambda_guard_out_of_band_leaves_the_selection_untouched():
+    """Out of the band the guard is off: solve() returns the unguarded argmin."""
+    Z, y, _nc = _toy(n_tasks=1, per_task=2, n_fit=20)         # n = 40 > 1.25 d
+    solver = branch_r.PrimalLiftRidge(IN_DIM, 2, M, SEED)
+    solver.add_task(Z, y, 2)
+    curves, n = _unguarded_curves(solver)
+    assert n / solver.d > 1.25
+    _lam, _W, diag = solver.solve()
+    assert diag["lambda_guard"] is False
+    assert diag["guard_inadmissible"] is None
+    assert diag["lambda_idx"] == branch_r.select_lambda_index(curves["gcv"])
+
+
+def test_lift_matrix_is_regenerated_not_retained():
+    """R is regenerated from the seed per lift, freed after, and bit-identical
+    to the resident-matrix path."""
+    Z, y, n_classes = _toy()
+    solver = branch_r.PrimalLiftRidge(IN_DIM, n_classes, M, SEED)
+    assert not hasattr(solver, "R")
+
+    # the old resident-matrix construction: same generator, same draw
+    rng = np.random.default_rng(SEED)
+    R = rng.standard_normal((IN_DIM, M), dtype=np.float64)
+    R /= np.sqrt(float(IN_DIM))
+    resident = torch.from_numpy(np.ascontiguousarray(R, dtype=np.float32))
+    regen = solver._lift_matrix()
+    assert torch.equal(regen, resident)
+    assert torch.equal(solver._lift_matrix(), regen)      # every regeneration
+
+    # lifted features are bit-identical to the resident-matrix lift
+    Phi = solver.lift(Z)
+    manual = torch.empty((Z.shape[0], solver.d), dtype=torch.float32)
+    for i0 in range(0, Z.shape[0], branch_r.LIFT_CHUNK):
+        i1 = min(i0 + branch_r.LIFT_CHUNK, Z.shape[0])
+        Zb = torch.from_numpy(np.ascontiguousarray(Z[i0:i1]))
+        manual[i0:i1, :M] = torch.relu(Zb @ resident)
+        manual[i0:i1, M:] = 1.0
+    assert torch.equal(Phi, manual)
+    assert torch.equal(solver.lift(Z), Phi)
+
+    # nothing shaped like the lift matrix is retained after a lift
+    for value in vars(solver).values():
+        assert not (torch.is_tensor(value)
+                    and tuple(value.shape) == (IN_DIM, M))
 
 
 def test_rss0_rule_follows_dimension_and_data_guard():

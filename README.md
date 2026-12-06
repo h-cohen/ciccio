@@ -48,7 +48,12 @@ no bias) and a constant column.  The ridge head keeps the exact recursive
 sufficient statistics `G = sum phi phi^T` (packed upper triangle, float32),
 `C = sum phi y^T` (float64) and the per-class counts; the penalty is re-selected
 after every task by exact GCV from that state alone (`logspace(-3, 7, 41)`,
-smallest lambda on ties).
+smallest lambda on ties).  Near the interpolation threshold
+(`0.8 <= n/(M+1) <= 1.25`, `n` rows seen) the float32 Gram cannot resolve the
+residual at small lambda; grid points whose residual is below `1e-5` of
+`||Y||_F^2` are then ruled inadmissible.  This guard is only partial: choose `M`
+so that the final number of rows per dataset is outside that band (all paper
+configurations are).
 
 **Fusion.** `f = w z(s_G) + (1 - w) z(s_R)` with `w = 0.75`, where `z` is the
 per-sample standardisation of the score vector across the classes seen so far
@@ -173,9 +178,10 @@ The retained state of branch R is the packed upper triangle of the float32 Gram
 the standardiser, the MiniRocket parameters and the class counts.  At
 `M = 40000` that is ~3.0 GiB (the dense Gram would be 5.96 GiB); at
 `M = 10000`, ~190 MiB.  Branch G keeps only its per-class mixtures, the PCA
-basis and the standardiser: 1-10 MiB.  The ReLU projection matrix is data-free
-(regenerated from the seed) and is reported separately (~3 GiB at `M = 40000`);
-it is state at deployment but learns nothing from the data.
+basis and the standardiser: 1-10 MiB.  The ReLU projection matrix is regenerated
+from its seed whenever a task's rows are lifted and freed right afterwards:
+0 MiB retained (~3 GiB transient peak at `M = 40000`, reported separately); it
+is data-free and learns nothing from the data.
 
 ## Numerical reproducibility
 

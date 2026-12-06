@@ -9,18 +9,25 @@ Pipeline (every fitted statistic reads the first task's fit rows only):
                (``log(x x^T / L + eps I)`` upper triangle);
     standardiser per-feature mean/std of the first task's fit rows, frozen;
     lift       ``phi(z) = [relu(z R), 1]`` with ``R`` a fixed Gaussian matrix,
-               entries ``N(0, 1/d)``, no bias;
+               entries ``N(0, 1/d)``, no bias; ``R`` is regenerated from its
+               seed whenever rows are lifted and freed right after (never
+               part of the retained state);
     head       exact recursive ridge on the lifted rows, retained as the packed
                upper triangle of ``G = sum phi phi^T`` (float32), ``C = sum phi
                y^T`` (float64) and the per-class counts; the ridge penalty is
                re-selected after every task by exact GCV computed from that
-               state (``logspace(-3, 7, 41)``, smallest lambda on ties).
+               state (``logspace(-3, 7, 41)``, smallest lambda on ties); near
+               the interpolation threshold, ``0.8 <= n/d <= 1.25`` with ``n``
+               the rows seen and ``d = M + 1``, grid points whose residual falls
+               below ``1e-5`` of ``||Y||_F^2`` are inadmissible (the unguarded
+               argmin if none is admissible).
 
 No lifted row of a past task is retained: the task's rows are folded into
-``(G, C)`` and erased.  ``G`` is stored as the packed upper triangle
-``(M+1)(M+2)/2`` float32 entries, i.e. half the dense ``(M+1)^2`` block, and
-reconstructed to a dense matrix only transiently for the eigendecomposition of
-the solve.
+``(G, C)`` and erased.  The lift matrix is likewise never kept between tasks
+(it is regenerated from its seed for every lift and freed right after).  ``G``
+is stored as the packed upper triangle ``(M+1)(M+2)/2`` float32 entries, i.e.
+half the dense ``(M+1)^2`` block, and reconstructed to a dense matrix only
+transiently for the eigendecomposition of the solve.
 """
 
 from __future__ import annotations
@@ -35,6 +42,11 @@ from ciccio import features as ft
 N_KERNELS = 10_000
 LIFT_M = 40_000
 GCV_GRID = np.logspace(-3, 7, 41)
+#: near-interpolation band of ``n/d`` (rows seen / lifted dimension) that arms
+#: the GCV lambda guard
+GUARD_BAND = (0.8, 1.25)
+#: ``RSS(lambda)/||Y||_F^2`` below which an in-band grid point is inadmissible
+GUARD_RSS_REL = 1e-5
 LIFT_CHUNK = 2048
 GRAM_CHUNK = 4096
 STATE_DTYPE = np.float32
@@ -184,11 +196,47 @@ def duplicate_row_count(Z: np.ndarray, chunk: int = 4096) -> int:
 # --------------------------------------------------------------------------- #
 # exact GCV from the primal eigensystem
 # --------------------------------------------------------------------------- #
-def select_lambda_index(gcv: np.ndarray) -> int:
-    """Grid index of the GCV minimum; the smallest lambda wins a tie."""
+def select_lambda_index(gcv: np.ndarray, admissible=None) -> int:
+    """Grid index of the GCV minimum; the smallest lambda wins a tie.
+
+    With ``admissible`` (a boolean mask over the grid) the argmin runs over
+    the admissible points only, still preferring the smallest lambda on a
+    tie; an all-inadmissible grid falls back to the unguarded argmin.
+    """
     gcv = np.asarray(gcv, dtype=np.float64).reshape(-1)
     assert gcv.size > 0 and np.isfinite(gcv).all()
+    if admissible is not None:
+        admissible = np.asarray(admissible, dtype=bool).reshape(-1)
+        assert admissible.size == gcv.size
+        keep = np.flatnonzero(admissible)
+        if keep.size > 0:
+            return int(keep[np.argmin(gcv[keep])])
     return int(np.argmin(gcv))
+
+
+def lambda_guard_mask(n: int, d: int, rss: np.ndarray,
+                      y_norm_sq: float) -> np.ndarray | None:
+    """Admissible grid points, or ``None`` when the guard is off.
+
+    Near the interpolation threshold, ``0.8 <= n/d <= 1.25`` with ``n`` the
+    rows seen and ``d = M + 1``, the exact-GCV curve can bottom out on a
+    round-off edge of the grid: the fit interpolates the targets, the residual
+    at the smallest lambdas is float noise, and the argmin lands on whatever
+    grid point that noise happens to favour.  In the band, grid points whose
+    residual is below ``GUARD_RSS_REL`` of ``||Y||_F^2`` are therefore
+    inadmissible; outside the band the guard is off and ``None`` is returned,
+    leaving the selection untouched.
+    """
+    n, d = int(n), int(d)
+    assert n > 1 and d > 0
+    ratio = float(n) / float(d)
+    lo, hi = GUARD_BAND
+    if not (lo <= ratio <= hi):
+        return None
+    rss = np.asarray(rss, dtype=np.float64).reshape(-1)
+    assert rss.size > 0 and np.isfinite(rss).all() and (rss >= 0.0).all()
+    assert float(y_norm_sq) > 0.0
+    return rss / float(y_norm_sq) >= GUARD_RSS_REL
 
 
 def gcv_curves_primal(S: np.ndarray, B: np.ndarray, n: int, grid,
@@ -286,8 +334,10 @@ def memory_accounting(*, m: int, n_classes: int, d_raw: int,
 
     ``mib_state_R`` = packed Gram + ``C`` + standardiser + MiniRocket
     parameters + counts, i.e. everything branch R keeps between two tasks.  The
-    lift projection matrix is data-free (regenerable from the seed) and is
-    reported separately as ``mib_lift_weights``.
+    lift projection matrix is regenerated from its seed whenever rows are
+    lifted and freed right after -- 0 MiB retained, its transient peak
+    reported as ``mib_lift_weights`` (``mib_total_deployment`` is the
+    hypothetical total if the matrix were held instead of regenerated).
     """
     m, n_classes, d_raw = int(m), int(n_classes), int(d_raw)
     d = m + 1
@@ -330,7 +380,13 @@ def memory_accounting(*, m: int, n_classes: int, d_raw: int,
 # the head
 # --------------------------------------------------------------------------- #
 class PrimalLiftRidge:
-    """Exact-recursive ridge over a fixed ReLU lift, retained as (G, C, n)."""
+    """Exact-recursive ridge over a fixed ReLU lift, retained as (G, C, n).
+
+    The lift matrix itself is never retained: it is regenerated from its seed
+    (same generator, same draw) whenever rows are lifted and freed right after,
+    so the retained state is the packed Gram ``G``, the cross-product ``C``
+    and the counts only.
+    """
 
     def __init__(self, in_dim: int, n_classes: int, m: int, seed: int,
                  grid=GCV_GRID, device="cpu", gram_dtype=STATE_DTYPE,
@@ -347,12 +403,6 @@ class PrimalLiftRidge:
         self.device = torch.device(device)
         self.gram_dtype = np.dtype(gram_dtype)
         self.eigh_device = str(eigh_device)
-        rng = np.random.default_rng(self.seed)
-        R = rng.standard_normal((self.in_dim, self.m), dtype=np.float64)
-        R /= np.sqrt(float(self.in_dim))
-        self.R = torch.from_numpy(
-            np.ascontiguousarray(R, dtype=np.float32)).to(self.device)
-        del R
         self.gram_storage = GRAM_STORAGE
         self.G = np.zeros(gram_packed_size(self.d), dtype=self.gram_dtype)
         self.C = np.zeros((self.d, self.n_classes), dtype=np.float64)
@@ -365,19 +415,40 @@ class PrimalLiftRidge:
         self.gcv_diags: list[dict] = []
         self.sec = {"lift": 0.0, "gram": 0.0, "solve": 0.0}
 
+    def _lift_matrix(self):
+        """``(in_dim, M)`` lift matrix, regenerated from the seed.
+
+        Same generator and same draw as the one-shot construction of the
+        resident-matrix path, so every regeneration is bit-identical; the
+        caller frees the matrix after the lift.
+        """
+        import torch
+
+        rng = np.random.default_rng(self.seed)
+        R = rng.standard_normal((self.in_dim, self.m), dtype=np.float64)
+        R /= np.sqrt(float(self.in_dim))
+        return torch.from_numpy(
+            np.ascontiguousarray(R, dtype=np.float32)).to(self.device)
+
     def lift(self, Z: np.ndarray):
-        """``[relu(z R), 1]``, float32 on the device."""
+        """``[relu(z R), 1]``, float32 on the device.
+
+        ``R`` is regenerated from the seed for this lift and freed right
+        after; it is not part of the retained state.
+        """
         import torch
 
         Z = np.asarray(Z, dtype=np.float32)
         assert Z.ndim == 2 and Z.shape[1] == self.in_dim, Z.shape
+        R = self._lift_matrix()
         out = torch.empty((Z.shape[0], self.d), dtype=torch.float32,
                           device=self.device)
         for i0 in range(0, Z.shape[0], LIFT_CHUNK):
             i1 = min(i0 + LIFT_CHUNK, Z.shape[0])
             Zb = torch.from_numpy(np.ascontiguousarray(Z[i0:i1])).to(self.device)
-            out[i0:i1, :self.m] = torch.relu(Zb @ self.R)
+            out[i0:i1, :self.m] = torch.relu(Zb @ R)
             out[i0:i1, self.m] = 1.0
+        del R
         assert out.shape == (Z.shape[0], self.d)
         assert bool(torch.isfinite(out).all())
         return out
@@ -454,7 +525,12 @@ class PrimalLiftRidge:
         return gram_packed_dense(self.G, self.d, dtype=dtype)
 
     def solve(self, grid=None):
-        """Choose lambda by exact GCV; return float64 weights (d' x n_seen)."""
+        """Choose lambda by exact GCV over the admissible grid points.
+
+        The near-interpolation guard (``lambda_guard_mask``) is always on: it
+        rules grid points inadmissible only when ``n/d`` sits in the band.
+        Returns float64 weights (d' x n_seen).
+        """
         grid = self.grid if grid is None else np.asarray(grid, dtype=np.float64)
         n = int(self.n_samples)
         assert n > 1 and self.n_seen > 0
@@ -471,7 +547,9 @@ class PrimalLiftRidge:
         curves = gcv_curves_primal(
             S, B, n, grid,
             rank_deficient_evidence=bool(self.rank_deficient_evidence))
-        idx = select_lambda_index(curves["gcv"])
+        # the targets are one-hot, so ||Y||_F^2 is exactly the rows seen
+        admissible = lambda_guard_mask(n, self.d, curves["rss"], float(n))
+        idx = select_lambda_index(curves["gcv"], admissible=admissible)
         lam = float(grid[idx])
         pos = signal_directions(S, n)
         inv = np.zeros_like(S)
@@ -480,6 +558,9 @@ class PrimalLiftRidge:
         diag = {
             "lambda": lam, "lambda_idx": idx,
             "gcv_min": float(curves["gcv"][idx]),
+            "lambda_guard": bool(admissible is not None),
+            "guard_inadmissible": (None if admissible is None
+                                   else int(np.count_nonzero(~admissible))),
             "rss": float(curves["rss"][idx]), "df": float(curves["df"][idx]),
             "rss0": (None if "rss0" not in curves else float(curves["rss0"])),
             "rss0_mode": str(curves["rss0_mode"]),

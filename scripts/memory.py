@@ -4,8 +4,9 @@
 Branch R keeps the packed upper triangle of the Gram ``G = sum phi phi^T``
 (float32, ``(M+1)(M+2)/2`` entries), the cross-product ``C`` (float64,
 ``(M+1) x n_classes``) and the per-class counts; the ReLU projection matrix is
-data-free (regenerated from the seed) and is reported separately.  Branch G
-keeps its per-class GMM parameters plus the PCA basis and the standardiser.
+regenerated from its seed whenever rows are lifted and freed right after --
+0 MiB retained, its transient peak reported separately.  Branch G keeps its
+per-class GMM parameters plus the PCA basis and the standardiser.
 
 Either print a formula breakdown for a given lift width, or read the measured
 breakdown stored in a run's ``metrics.json``.
@@ -54,9 +55,8 @@ def main(argv=None) -> int:
             ("branch R total", mem["mib_state_R"]),
             ("branch G total", mem["mib_G_branch"] or 0.0),
             ("total retained state", mem["mib_total_state"]),
-            ("lift projection (data-free)",
-             mem["mib_lift_weights"]),
-            ("total with lift (deployment)", mem["mib_total_deployment"]),
+            ("lift (regenerated, not retained)", 0.0),
+            ("lift transient peak (per lift)", mem["mib_lift_weights"]),
             ("dense Gram reference", mem["mib_G_dense"]),
         ]
         print(f"# {rec.get('run_id', args.run)} (m={rec.get('m')})")
@@ -74,7 +74,8 @@ def main(argv=None) -> int:
         ("branch R: standardiser", mem["mib_standardizer"]),
         ("branch R: labels + counts", mem["mib_labels_counts"]),
         ("branch R total (without MiniRocket params)", mem["mib_state_R"]),
-        ("lift projection (data-free)", mem["mib_lift_weights"]),
+        ("lift (regenerated, not retained)", 0.0),
+        ("lift transient peak (per lift)", mem["mib_lift_weights"]),
         ("dense Gram reference", mem["mib_G_dense"]),
     ]
     print(f"# formula, m={args.m}, d_raw={args.d_raw}, "
