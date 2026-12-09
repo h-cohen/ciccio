@@ -8,21 +8,23 @@ statistic (kernel parameters, whitening, standardiser, PCA basis) is fitted once
 on the **first task's fit rows only**.
 
 Results on the five TSCIL benchmark datasets (mean final accuracy `A_T` over 5
-class orders x 5 seeds, `M = 40000`):
+class orders x 5 seeds, `M = 18500`):
 
 | dataset | A_T | 95% CI | TRACE (reported) | retained state |
 |---|---|---|---|---|
-| HAR | 95.84 | [95.04, 96.64] | 90.06 | 3057 MiB |
-| UWave | 97.88 | [97.77, 97.98] | 93.22 | 3056 MiB |
-| DailySports | 99.52 | [99.46, 99.58] | 98.52 | 3066 MiB |
-| WISDM | 82.87 | [82.03, 83.71] | 80.02 | 3067 MiB |
-| GrabMyo | 90.89 | [89.97, 91.82] | 82.46 | 3066 MiB |
-| **mean** | **93.40** | **[93.07, 93.73]** | 88.85 | 3063 MiB |
+| HAR | 95.78 | [95.13, 96.44] | 90.06 | 657 MiB |
+| UWave | 97.87 | [97.80, 97.94] | 93.22 | 656 MiB |
+| DailySports | 99.50 | [99.42, 99.59] | 98.52 | 664 MiB |
+| WISDM | 81.37 | [80.70, 82.03] | 80.02 | 665 MiB |
+| GrabMyo | 90.49 | [89.51, 91.46] | 82.46 | 664 MiB |
+| **mean** | **93.00** | **[92.73, 93.27]** | 88.85 | 661 MiB |
 
 The reference column is TRACE as reported by Mao et al., *TRACE: Memory-Efficient
 Time Series Class-Incremental Learning via Temporal-Spectral Reconstruction*
-(arXiv:2610.35727).  The table is rebuilt from the per-run records in `results/` by
-`scripts/make_tables.py`.
+(arXiv:2610.35727); the TS-ACL baseline (arXiv:2410.15954) reports a five-dataset
+mean of 84.61.  Across the five datasets the method keeps
+about 665 MiB retained (lift regenerated from its seed).  The table is rebuilt
+from the per-run records in `results/` by `scripts/make_tables.py`.
 
 ## Method
 
@@ -124,17 +126,17 @@ degrees of freedom over the five order-level means.
 
 ```bash
 # one cell -> runs/<dataset>_o<order>_s<seed>/{metrics.json,scores.npz}
-uv run python scripts/run.py --dataset wisdm --order 0 --seed 0 --m 40000 --device cuda:0
+uv run python scripts/run.py --dataset wisdm --order 0 --seed 0 --m 18500 --device cuda:0
 
 # the paper grid (skip-existing; --shard i/n splits it across processes)
-uv run python scripts/run_grid.py --m 40000 --device cpu
+uv run python scripts/run_grid.py --m 18500 --device cpu
 
 # rebuild every table from results/ (no model is rerun)
 uv run python scripts/make_tables.py
 uv run python scripts/make_tables.py --check     # verify the paper means
 
 # retained-state breakdown
-uv run python scripts/memory.py --m 40000 --d-raw 20022 --n-classes 18
+uv run python scripts/memory.py --m 18500 --d-raw 20022 --n-classes 18
 uv run python scripts/memory.py --run runs/wisdm_o0_s0/metrics.json
 ```
 
@@ -161,9 +163,7 @@ tables are filled from `results/`, the fusion-weight table from saved
 
 | file | configuration |
 |---|---|
-| `results/main_m40000.csv` | method, `M = 40000`, all datasets/orders/seeds |
-| `results/k1_m40000.csv` | `K = 1` ablation |
-| `results/ginput_arms_m40000.csv` | branch-G input ablations |
+| `results/main_m18500.csv` | method, `M = 18500`, all datasets/orders/seeds |
 | `results/memory_curve.csv` | lift-width curve (`M = 2500 ... 20000`) |
 | `results/expected.csv` | means asserted by `make_tables.py --check` |
 
@@ -176,11 +176,11 @@ main table.
 The retained state of branch R is the packed upper triangle of the float32 Gram
 (`(M+1)(M+2)/2` entries, half the dense block), the float64 cross-product `C`,
 the standardiser, the MiniRocket parameters and the class counts.  At
-`M = 40000` that is ~3.0 GiB (the dense Gram would be 5.96 GiB); at
+`M = 18500` that is ~650 MiB (the dense Gram would be 1.28 GiB); at
 `M = 10000`, ~190 MiB.  Branch G keeps only its per-class mixtures, the PCA
 basis and the standardiser: 1-10 MiB.  The ReLU projection matrix is regenerated
 from its seed whenever a task's rows are lifted and freed right afterwards:
-0 MiB retained (~3 GiB transient peak at `M = 40000`, reported separately); it
+0 MiB retained (~1.5 GiB transient peak at `M = 18500`, reported separately); it
 is data-free and learns nothing from the data.
 
 ## Numerical reproducibility

@@ -40,7 +40,7 @@ from ciccio import data as tsdata
 from ciccio import features as ft
 
 N_KERNELS = 10_000
-LIFT_M = 40_000
+LIFT_M = 18_500
 GCV_GRID = np.logspace(-3, 7, 41)
 #: near-interpolation band of ``n/d`` (rows seen / lifted dimension) that arms
 #: the GCV lambda guard

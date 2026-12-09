@@ -13,7 +13,7 @@ breakdown stored in a run's ``metrics.json``.
 
 Example::
 
-    uv run python scripts/memory.py --m 40000 --d-raw 20022 --n-classes 18
+    uv run python scripts/memory.py --m 18500 --d-raw 20022 --n-classes 18
     uv run python scripts/memory.py --run runs/wisdm_o0_s0/metrics.json
 """
 

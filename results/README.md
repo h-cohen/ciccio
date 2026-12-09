@@ -7,9 +7,7 @@ rerunning a model.
 
 | file | configuration | runs |
 |---|---|---|
-| `main_m40000.csv` | method (`M = 40000`, `w = 0.75`, `K = 32`, full branch-G input) | 125 (25 per dataset) |
-| `k1_m40000.csv` | `K = 1`: one Gaussian per class | 125 |
-| `ginput_arms_m40000.csv` | branch-G input ablations (`no_whiten`, `xw`, `x`) at `M = 40000` | 375 |
+| `main_m18500.csv` | method (`M = 18500`, `w = 0.75`, `K = 32`, full branch-G input) | 125 (25 per dataset) |
 | `memory_curve.csv` | lift-width curve, seed 0 | as finished |
 | `expected.csv` | per-dataset and five-dataset means checked by `make_tables.py --check` | - |
 

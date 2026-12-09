@@ -3,7 +3,7 @@
 
 Example::
 
-    uv run python scripts/run.py --dataset wisdm --order 0 --seed 0 --m 40000
+    uv run python scripts/run.py --dataset wisdm --order 0 --seed 0 --m 18500
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--order", type=int, default=0, help="class order index 0-4")
     p.add_argument("--seed", type=int, default=0, help="split seed 0-4")
     p.add_argument("--m", type=int, default=branch_r.LIFT_M,
-                   help="lift width M (default 40000)")
+                   help="lift width M (default 18500)")
     p.add_argument("--k", type=int, default=branch_g.K_FIXED,
                    help="branch-G GMM components (default 32; K=1 ablation)")
     p.add_argument("--g-input", default="full", choices=branch_g.G_INPUTS,

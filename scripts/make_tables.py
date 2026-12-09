@@ -1,10 +1,12 @@
 #!/usr/bin/env python
 """Rebuild the paper's tables from the per-run CSVs in ``results/``.
 
-No model is rerun: the main table, the memory curve and the two ablation tables
-are aggregated from the stored run records.  The fusion-weight sensitivity is
-recomputed from saved per-step branch scores (``scores.npz``) when a run tree is
-available, since it only needs the two branches' score matrices.
+No model is rerun: the main table and the memory curve are aggregated from the
+stored run records; the K = 1 and branch-G input ablation tables are added when
+their record CSVs (``k1_m<M>.csv``, ``ginput_arms_m<M>.csv``) are present in
+``results/``.  The fusion-weight sensitivity is recomputed from saved per-step
+branch scores (``scores.npz``) when a run tree is available, since it only needs
+the two branches' score matrices.
 
 Example::
 
@@ -29,7 +31,7 @@ from ciccio import branch_r, data as tsdata, fusion, metrics  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "results"
-MAIN_M = 40_000
+MAIN_M = 18_500
 
 
 def _table_main(rows):
@@ -250,14 +252,19 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
     results = Path(args.results)
 
-    rows_main = metrics.load_runs(results / "main_m40000.csv")
-    rows_k1 = metrics.load_runs(results / "k1_m40000.csv")
-    rows_arms = metrics.load_runs(results / "ginput_arms_m40000.csv")
+    rows_main = metrics.load_runs(results / f"main_m{MAIN_M}.csv")
+    k1_csv = results / f"k1_m{MAIN_M}.csv"
+    arms_csv = results / f"ginput_arms_m{MAIN_M}.csv"
+    rows_k1 = metrics.load_runs(k1_csv) if k1_csv.is_file() else None
+    rows_arms = metrics.load_runs(arms_csv) if arms_csv.is_file() else None
     rows_curve = metrics.load_runs(results / "memory_curve.csv")
 
     text_main, table = _table_main(rows_main)
-    parts = [text_main, _table_state(rows_main), _table_memory_curve(rows_curve),
-             _table_k1(rows_main, rows_k1), _table_g_input(rows_main, rows_arms)]
+    parts = [text_main, _table_state(rows_main), _table_memory_curve(rows_curve)]
+    if rows_k1 is not None:
+        parts.append(_table_k1(rows_main, rows_k1))
+    if rows_arms is not None:
+        parts.append(_table_g_input(rows_main, rows_arms))
     if args.scores_dir:
         parts.append(_table_w_sensitivity(Path(args.scores_dir)))
     text = "# Tables\n\n" + "\n".join(parts)

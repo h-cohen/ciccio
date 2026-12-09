@@ -2,13 +2,13 @@
 """Run a grid of cells, skipping the ones already finished.
 
 The default grid is the paper's: 5 datasets x 5 class orders x 5 seeds at
-``M = 40000``, fused with ``w = 0.75``.  One process runs the cells in order;
+``M = 18500``, fused with ``w = 0.75``.  One process runs the cells in order;
 ``--shard i/n`` splits the grid across ``n`` independent processes (useful to
 fill a machine), and ``--device`` selects CPU or a GPU.
 
 Example::
 
-    uv run python scripts/run_grid.py --m 40000 --device cuda:0
+    uv run python scripts/run_grid.py --m 18500 --device cuda:0
     uv run python scripts/run_grid.py --datasets wisdm --m 10000 --device cpu
 """
 
